@@ -25,7 +25,9 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+    <!-- EFCore.PG pinned to 9.0.0: keeps transitive Npgsql at 9.0.0, inside the
+         Akka.Persistence.PostgreSql 1.5.37 ceiling [5.0.18, 9.0.0]. See KlusterKite.Data.EF.Npgsql.csproj. -->
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.0" />
   </ItemGroup>
   
   <PropertyGroup Condition=" '$(TargetFramework)' == 'net9.0' ">

@@ -12,7 +12,12 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(TargetFramework)|$(Platform)'=='Debug|net6.0|x64'" />
   <ItemGroup>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+    <!-- EFCore.PG pinned to 9.0.0 (NOT 9.0.x latest): consumers pair this provider with
+         Akka.Persistence.PostgreSql 1.5.37, whose Npgsql dependency caps at [5.0.18, 9.0.0].
+         EFCore.PG 9.0.4 hard-requires Npgsql 9.0.3, which exceeds that ceiling and makes the
+         KlusterKite seeder reject the cluster configuration (no single Npgsql satisfies both).
+         9.0.0 is the only version whose transitive Npgsql (9.0.0) stays within the ceiling. -->
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\KlusterKite.Core\KlusterKite.Core\KlusterKite.Core.csproj" />

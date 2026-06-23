@@ -15,7 +15,10 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.7" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+    <!-- EFCore.PG pinned to 9.0.0: keeps transitive Npgsql at 9.0.0, inside the
+         Akka.Persistence.PostgreSql 1.5.37 ceiling [5.0.18, 9.0.0]. 9.0.4 would pull Npgsql 9.0.3
+         and break the seeder's package resolution. See KlusterKite.Data.EF.Npgsql.csproj. -->
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.0" />
     <PackageReference Include="System.ValueTuple" Version="4.6.2" />
   </ItemGroup>
   <ItemGroup>
