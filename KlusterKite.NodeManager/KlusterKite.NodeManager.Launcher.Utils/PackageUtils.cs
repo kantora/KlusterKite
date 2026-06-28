@@ -10,6 +10,7 @@
 namespace KlusterKite.NodeManager.Launcher.Utils
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.IO;
     using System.Linq;
@@ -55,9 +56,13 @@ namespace KlusterKite.NodeManager.Launcher.Utils
         }
 
         /// <summary>
-        /// Shared HTTP client for V2 feed queries.
+        /// Shared HTTP client for V2 feed queries and authoritative .nupkg downloads.
+        /// An explicit short timeout is essential: the seeder runs these inside a fail-fast retry
+        /// loop while the local nuget server may still be mid-push, and the .nupkg download
+        /// (<see cref="GetRealDependencyGroupsAsync"/>) runs for every resolved package — the default
+        /// 100s timeout would let a single stalled connection serialize-block the whole resolution.
         /// </summary>
-        private static readonly HttpClient HttpClient = new HttpClient();
+        private static readonly HttpClient HttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
         /// <summary>
         /// Gets the latest version of a package by exact ID using the V2 FindPackagesById endpoint directly.
@@ -107,8 +112,11 @@ namespace KlusterKite.NodeManager.Launcher.Utils
                 return null;
             }
 
-            var dependencyStr = props.Element(d + "Dependencies")?.Value ?? string.Empty;
-            var dependencySets = ParseV2DependencyString(dependencyStr);
+            // #151: resolve from the authoritative nuspec (preserves empty framework groups the V2
+            // OData feed drops) — same path as Search. Both overloads MUST stay consistent: this one
+            // feeds Seeder.Launcher.GetPackagesToInstall, so a lossy result here de-syncs the package
+            // set actually installed on each node.
+            var dependencySets = await ResolveDependencySetsAsync(entry, props, atom, d).ConfigureAwait(false);
 
             return new V2DirectMetadata(new PackageIdentity(packageId, version), dependencySets);
         }
@@ -272,31 +280,41 @@ namespace KlusterKite.NodeManager.Launcher.Utils
             }
 
             var packageId = props.Element(d + "Id")?.Value ?? entry.Element(atom + "title")?.Value ?? id;
-            var dependencyStr = props.Element(d + "Dependencies")?.Value ?? string.Empty;
-
-            // The V2 OData <d:Dependencies> string OMITS empty framework groups (a package whose, e.g.,
-            // net9.0 group declares no dependencies produces no entry at all). GetNearest() would then
-            // miss the empty net9.0 group and fall back to a netstandard2.0 / .NETFramework group,
-            // wrongly inheriting ITS dependency floors for net9.0 — failing the seeder's configuration
-            // check on a dependency the package does not actually have on net9.0 (e.g.
-            // Microsoft.Extensions.DependencyInjection.Abstractions 9.0.7's empty net9.0 group vs its
-            // netstandard2.0 Microsoft.Bcl.AsyncInterfaces [9.0.7,)). Read the AUTHORITATIVE dependency
-            // groups from the real .nupkg nuspec (which preserves empty groups, exactly as
-            // FallbackPackageFixer does for local packages); fall back to the lossy OData parse only when
-            // the package cannot be downloaded.
-            var contentSrc = entry.Element(atom + "content")?.Attribute("src")?.Value;
-            var dependencySets = await GetRealDependencyGroupsAsync(contentSrc).ConfigureAwait(false)
-                                 ?? ParseV2DependencyString(dependencyStr);
+            var dependencySets = await ResolveDependencySetsAsync(entry, props, atom, d).ConfigureAwait(false);
 
             return new V2DirectMetadata(new PackageIdentity(packageId, version), dependencySets);
         }
 
         /// <summary>
+        /// Resolves the dependency groups for a V2 feed entry, preferring the AUTHORITATIVE nuspec.
+        /// </summary>
+        /// <remarks>
+        /// The V2 OData <c>d:Dependencies</c> string OMITS empty framework groups (a package whose, e.g.,
+        /// net9.0 group declares no dependencies produces no entry at all). <c>GetNearest()</c> would then
+        /// miss the empty net9.0 group and fall back to a netstandard2.0 / .NETFramework group, wrongly
+        /// inheriting ITS dependency floors for net9.0 — failing the seeder's configuration check on a
+        /// dependency the package does not actually have on net9.0 (e.g.
+        /// Microsoft.Extensions.DependencyInjection.Abstractions 9.0.7's empty net9.0 group vs its
+        /// netstandard2.0 Microsoft.Bcl.AsyncInterfaces [9.0.7,)). Read the real dependency groups from
+        /// the .nupkg nuspec (which preserves empty groups, as FallbackPackageFixer does for local
+        /// packages); fall back to the lossy OData parse only when the package cannot be downloaded.
+        /// Both <see cref="Search"/> and <see cref="GetByIdAsync"/> go through here so they cannot drift.
+        /// </remarks>
+        private static async Task<IEnumerable<PackageDependencyGroup>> ResolveDependencySetsAsync(
+            XElement entry, XElement props, XNamespace atom, XNamespace d)
+        {
+            var dependencyStr = props.Element(d + "Dependencies")?.Value ?? string.Empty;
+            var contentSrc = entry.Element(atom + "content")?.Attribute("src")?.Value;
+            return await GetRealDependencyGroupsAsync(contentSrc).ConfigureAwait(false)
+                   ?? ParseV2DependencyString(dependencyStr);
+        }
+
+        /// <summary>
         /// Cache of authoritative dependency groups read from real .nupkg nuspecs, keyed by package url.
         /// </summary>
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>
+        private static readonly ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>
             RealDependencyGroupsCache =
-                new System.Collections.Concurrent.ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>(
+                new ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>(
                     StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
@@ -304,7 +322,10 @@ namespace KlusterKite.NodeManager.Launcher.Utils
         /// preserving the empty framework groups the V2 OData feed drops (#151). Cached per url.
         /// </summary>
         /// <param name="nupkgUrl">The package content (.nupkg) url from the V2 feed entry.</param>
-        /// <returns>The real dependency groups, or null if the package cannot be read.</returns>
+        /// <returns>
+        /// The real dependency groups (an empty list authoritatively means "no groups"); or
+        /// <c>null</c> meaning "could not be read", which the callers turn into a lossy V2 fallback.
+        /// </returns>
         private static async Task<IEnumerable<PackageDependencyGroup>> GetRealDependencyGroupsAsync(string nupkgUrl)
         {
             if (string.IsNullOrWhiteSpace(nupkgUrl))
@@ -328,8 +349,14 @@ namespace KlusterKite.NodeManager.Launcher.Utils
                     return groups;
                 }
             }
-            catch
+            catch (Exception e) when (!(e is OutOfMemoryException || e is StackOverflowException || e is ThreadAbortException))
             {
+                // Falling back to the lossy V2 parse silently would re-arm the exact #151 symptom
+                // (wrong netstandard2.0 floors on net9.0) intermittently and undiagnosably — so log loudly.
+                Console.WriteLine(
+                    $"#151 WARNING: could not read authoritative dependency groups from '{nupkgUrl}': "
+                    + $"{e.GetType().Name}: {e.Message}. Falling back to the lossy V2 OData dependency string "
+                    + "— net9.0 floor checks for this package may be inaccurate.");
                 return null;
             }
         }
