@@ -273,9 +273,65 @@ namespace KlusterKite.NodeManager.Launcher.Utils
 
             var packageId = props.Element(d + "Id")?.Value ?? entry.Element(atom + "title")?.Value ?? id;
             var dependencyStr = props.Element(d + "Dependencies")?.Value ?? string.Empty;
-            var dependencySets = ParseV2DependencyString(dependencyStr);
+
+            // The V2 OData <d:Dependencies> string OMITS empty framework groups (a package whose, e.g.,
+            // net9.0 group declares no dependencies produces no entry at all). GetNearest() would then
+            // miss the empty net9.0 group and fall back to a netstandard2.0 / .NETFramework group,
+            // wrongly inheriting ITS dependency floors for net9.0 — failing the seeder's configuration
+            // check on a dependency the package does not actually have on net9.0 (e.g.
+            // Microsoft.Extensions.DependencyInjection.Abstractions 9.0.7's empty net9.0 group vs its
+            // netstandard2.0 Microsoft.Bcl.AsyncInterfaces [9.0.7,)). Read the AUTHORITATIVE dependency
+            // groups from the real .nupkg nuspec (which preserves empty groups, exactly as
+            // FallbackPackageFixer does for local packages); fall back to the lossy OData parse only when
+            // the package cannot be downloaded.
+            var contentSrc = entry.Element(atom + "content")?.Attribute("src")?.Value;
+            var dependencySets = await GetRealDependencyGroupsAsync(contentSrc).ConfigureAwait(false)
+                                 ?? ParseV2DependencyString(dependencyStr);
 
             return new V2DirectMetadata(new PackageIdentity(packageId, version), dependencySets);
+        }
+
+        /// <summary>
+        /// Cache of authoritative dependency groups read from real .nupkg nuspecs, keyed by package url.
+        /// </summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>
+            RealDependencyGroupsCache =
+                new System.Collections.Concurrent.ConcurrentDictionary<string, IEnumerable<PackageDependencyGroup>>(
+                    StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Downloads a package's .nupkg and reads its AUTHORITATIVE dependency groups from the nuspec,
+        /// preserving the empty framework groups the V2 OData feed drops (#151). Cached per url.
+        /// </summary>
+        /// <param name="nupkgUrl">The package content (.nupkg) url from the V2 feed entry.</param>
+        /// <returns>The real dependency groups, or null if the package cannot be read.</returns>
+        private static async Task<IEnumerable<PackageDependencyGroup>> GetRealDependencyGroupsAsync(string nupkgUrl)
+        {
+            if (string.IsNullOrWhiteSpace(nupkgUrl))
+            {
+                return null;
+            }
+
+            if (RealDependencyGroupsCache.TryGetValue(nupkgUrl, out var cached))
+            {
+                return cached;
+            }
+
+            try
+            {
+                var bytes = await HttpClient.GetByteArrayAsync(nupkgUrl).ConfigureAwait(false);
+                using (var stream = new MemoryStream(bytes))
+                using (var reader = new PackageArchiveReader(stream))
+                {
+                    var groups = reader.NuspecReader.GetDependencyGroups().ToList();
+                    RealDependencyGroupsCache[nupkgUrl] = groups;
+                    return groups;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>

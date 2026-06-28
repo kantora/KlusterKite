@@ -305,9 +305,15 @@ namespace KlusterKite.NodeManager.ConfigurationSource
 
             errors.AddRange(definedPackages.Values
                 .SelectMany(
-                    p => p.DependencySets.Where(
-                        s => frameworks.Any(
-                            f => NuGetFrameworkUtility.IsCompatibleWithFallbackCheck(f, s.TargetFramework))))
+                    // #151: take the NEAREST dependency group per supported framework (mirroring NuGet's
+                    // own resolution), NOT every compatible group. The "any compatible" form wrongly
+                    // pulled a netstandard2.0 group's dependency floors into a net9.0 check even when the
+                    // package declares an (empty) net9.0 group that takes precedence — e.g.
+                    // Microsoft.Extensions.DependencyInjection.Abstractions 9.0.7, whose net9.0 group is
+                    // empty but whose netstandard2.0 group needs Microsoft.Bcl.AsyncInterfaces [9.0.7,).
+                    p => frameworks
+                        .Select(f => NuGetFrameworkUtility.GetNearest(p.DependencySets, f))
+                        .Where(s => s != null))
                 .SelectMany(s => s.Packages).GroupBy(p => p.Id).Select(
                     r =>
                         {
