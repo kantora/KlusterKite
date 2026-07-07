@@ -24,8 +24,9 @@ Push targets require `NUGET_API_KEY` and optionally `NUGET_SERVER_URL` (default:
 | `FinalBuild` | Clean → PrepareSources → Build (Release) |
 | `Build` | Compile all projects in Release mode (requires PrepareSources) |
 | `BuildDebug` | Compile all projects in Debug mode (requires PrepareSources) |
+| `BuildPackable` | Compile only the packable (non-`<IsTest>`) projects the `Nuget` pack consumes (requires PrepareSources) |
 | `Tests` | BuildDebug → run all xUnit test projects |
-| `Nuget` | Build → pack NuGet packages to `temp/packageOut/` |
+| `Nuget` | BuildPackable → pack NuGet packages to `temp/packageOut/` (test projects are neither built nor packed) |
 | `FinalBuildDocker` | DockerBase → DockerContainers → CleanDockerImages |
 | `FinalPushAllPackages` | Full pipeline: version bump, build, pack, push local + third-party packages |
 

@@ -584,9 +584,47 @@ Task("BuildDebug")
     }
 });
 
+// Task: BuildPackable
+// Builds ONLY the packable (non-<IsTest>) projects that the Nuget pack step
+// consumes, so an isolated-feed Coldstart's KlusterKite repopulation never
+// compiles a test project whose output is packed by nothing (issue #207 / AiGame#211).
+// It reuses the EXACT `<IsTest>true</IsTest>` predicate the Nuget pack uses, so the
+// built set and the packed set stay defined by one rule and the produced package
+// set is identical to building the whole solution. The shared `Build` target is left
+// untouched (approach B) — its other consumers (RestoreThirdPartyPackages, FinalBuild)
+// still compile the full solution, so the third-party feed and Docker/FinalBuild paths
+// are unaffected. MSBuild still builds each packable project's production
+// ProjectReferences transitively.
+Task("BuildPackable")
+    .IsDependentOn("PrepareSources")
+    .Does(() =>
+{
+    Information("Building packable (non-test) projects...");
+    var sourcesDir = System.IO.Path.Combine(buildDir, "src");
+
+    var projFiles = GetFiles(System.IO.Path.Combine(sourcesDir, "**/*.csproj"))
+        .Where(file =>
+        {
+            var content = System.IO.File.ReadAllText(file.FullPath);
+            return !System.Text.RegularExpressions.Regex.IsMatch(content, "<IsTest>true</IsTest>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        });
+    foreach (var proj in projFiles)
+    {
+        Information($"Building packable project: {proj.FullPath}");
+        DotNetBuild(proj.FullPath, new DotNetBuildSettings
+        {
+            Configuration = "Release",
+            Verbosity = DotNetVerbosity.Minimal,
+            MSBuildSettings = new DotNetMSBuildSettings()
+                .WithProperty("Optimize", "True")
+                .WithProperty("DebugSymbols", "True")
+        });
+    }
+});
+
 // Task: Nuget
 Task("Nuget")
-    .IsDependentOn("Build")
+    .IsDependentOn("BuildPackable")
     .Does(() =>
 {
     Information("Packing NuGet packages...");
